@@ -1,10 +1,23 @@
 package audio;
 
+import exception.AudioLoadException;
 import model.SongInfo;
 import javax.sound.midi.*;
 import javax.sound.sampled.*;
 import java.io.File;
 
+/**
+ * Kelas AudioManager menerapkan Singleton Pattern untuk memastikan hanya ada satu
+ * pengelola perangkat audio (Clip WAV dan MIDI Synthesizer) yang aktif selama aplikasi berjalan.
+ * Pola ini mencegah konflik akses sound card serta kebocoran memori akibat banyak objek
+ * synthesizer yang terbuka bersamaan.
+ *
+ * Dua kemungkinan nyata yang membuatnya perlu:
+ * 1. Saat pemain berpindah cepat dari menu ke gameplay atau mengganti lagu, tanpa Singleton
+ *    dua lagu dapat terputar bersamaan dan saling bertumpuk.
+ * 2. Pada sistem operasi tertentu, membuka lebih dari satu instance MidiSystem.getSynthesizer()
+ *    secara paralel dapat menyebabkan kegagalan perangkat audio (MidiUnavailableException).
+ */
 public class AudioManager {
     private static AudioManager instance;
     private Clip bgmClip;
@@ -33,7 +46,7 @@ public class AudioManager {
         return instance;
     }
 
-    public boolean startSong(SongInfo song) {
+    public boolean startSong(SongInfo song) throws AudioLoadException {
         stopSong();
         File wavFile = new File(song.getWavPath());
         if (wavFile.exists()) {
@@ -45,7 +58,8 @@ public class AudioManager {
                 usingWav = true;
                 return true;
             } catch (Exception e) {
-                System.err.println("Gagal memutar WAV, beralih ke MIDI: " + e.getMessage());
+                usingWav = false;
+                throw new AudioLoadException("Berkas audio WAV rusak atau tidak didukung, beralih ke mode MIDI.", e);
             }
         }
         usingWav = false;

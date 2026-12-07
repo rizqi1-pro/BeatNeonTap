@@ -2,7 +2,7 @@ package model;
 
 import java.awt.*;
 
-public class BonusCircle extends HitObject {
+public class BonusCircle extends HitObject implements Scoreable {
     public BonusCircle(int x, int y, int radius, long hitTimeMs, long approachTimeMs, int number) {
         super(x, y, radius, hitTimeMs, approachTimeMs, number, new Color(255, 215, 0));
     }
@@ -18,7 +18,6 @@ public class BonusCircle extends HitObject {
         Graphics2D g = (Graphics2D) g2.create();
         g.setComposite(AlphaComposite.getInstance(AlphaComposite.SRC_OVER, fade));
 
-        // Neon Glow Emas
         for (int i = 3; i >= 1; i--) {
             g.setStroke(new BasicStroke(i * 6f));
             g.setColor(new Color(255, 200, 0, 45));
@@ -32,13 +31,18 @@ public class BonusCircle extends HitObject {
         g.setColor(Color.WHITE);
         g.drawOval(x - radius, y - radius, radius * 2, radius * 2);
 
+        // Cincin luar menyala putih terang saat masuk zona 300 (±120ms)
+        boolean inPerfectZone = Math.abs(timeLeft) <= 120;
         int approachRadius = radius + (int) (radius * 1.7f * progress);
-        g.setStroke(new BasicStroke(7f));
-        g.setColor(new Color(255, 230, 80, 60));
+
+        g.setStroke(new BasicStroke(inPerfectZone ? 9f : 7f));
+        g.setColor(inPerfectZone
+                ? new Color(255, 255, 255, 140)
+                : new Color(255, 230, 80, 60));
         g.drawOval(x - approachRadius, y - approachRadius, approachRadius * 2, approachRadius * 2);
 
-        g.setStroke(new BasicStroke(3f));
-        g.setColor(new Color(255, 245, 140));
+        g.setStroke(new BasicStroke(inPerfectZone ? 4.5f : 3f));
+        g.setColor(inPerfectZone ? Color.WHITE : new Color(255, 245, 140));
         g.drawOval(x - approachRadius, y - approachRadius, approachRadius * 2, approachRadius * 2);
 
         g.setFont(new Font("SansSerif", Font.BOLD, 22));

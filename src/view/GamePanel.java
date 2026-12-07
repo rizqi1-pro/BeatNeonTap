@@ -1,18 +1,21 @@
 package view;
 
 import audio.AudioManager;
-import audio.BeatDetector;
-import dao.ScoreDAO;
+import controller.GameController;
+import exception.AudioLoadException;
+import exception.DatabaseOperationException;
+import exception.InvalidPlayerNameException;
 import model.*;
 
 import javax.swing.*;
 import java.awt.*;
 import java.awt.event.*;
+import java.io.IOException;
 import java.util.*;
 import java.util.List;
 
 public class GamePanel extends JPanel implements ActionListener, MouseListener, MouseMotionListener, KeyListener {
-    private enum State { START, SONG_SELECT, PLAYING, RESULT, LEADERBOARD }
+    private enum State { START, SONG_SELECT, LOADING, PLAYING, RESULT, LEADERBOARD }
 
     private State currentState = State.START;
     private final SongInfo[] songs = SongInfo.getSongList();
@@ -23,9 +26,13 @@ public class GamePanel extends JPanel implements ActionListener, MouseListener, 
     private final List<Particle> particles = new ArrayList<>();
     private final LinkedList<Point> cursorTrail = new LinkedList<>();
 
-    private final ScoreDAO scoreDAO = new ScoreDAO();
-    private List<ScoreRecord> leaderboardCache = new ArrayList<>();
+    private final GameController controller = new GameController();
+    private List<ScoreRecord> leaderboardRaw = new ArrayList<>();
+    private List<ScoreRecord> leaderboardView = new ArrayList<>();
+    private final String[] filters = {"ALL", "EASY", "NORMAL", "HARD", "INSANE"};
+    private int filterIndex = 0;
 
+    private SwingWorker<List<Long>, Void> activeBeatWorker;
     private final javax.swing.Timer gameTimer;
     private long startTimeMs;
     private long currentSongDurationMs;
@@ -55,10 +62,10 @@ public class GamePanel extends JPanel implements ActionListener, MouseListener, 
 
     private static class Ripple {
         int x, y;
-        float radius, maxRadius, alpha = 1f;
+        float radius, alpha = 1f;
         Color color;
         Ripple(int x, int y, Color color) {
-            this.x = x; this.y = y; this.radius = 36f; this.maxRadius = 95f; this.color = color;
+            this.x = x; this.y = y; this.radius = 36f; this.color = color;
         }
     }
 
@@ -83,7 +90,6 @@ public class GamePanel extends JPanel implements ActionListener, MouseListener, 
         addMouseMotionListener(this);
         addKeyListener(this);
 
-        // ~120 FPS (8ms) agar animasi lingkaran & kursor jauh lebih smooth
         gameTimer = new javax.swing.Timer(8, this);
         gameTimer.start();
     }
@@ -100,26 +106,34 @@ public class GamePanel extends JPanel implements ActionListener, MouseListener, 
         liveOffsetMs = song.offsetMs;
         dbStatusMsg = "";
 
-        AudioManager audio = AudioManager.getInstance();
-        audio.startSong(song);
-        currentSongDurationMs = audio.getSongDurationMs(song);
+        if (activeBeatWorker != null && !activeBeatWorker.isDone()) {
+            activeBeatWorker.cancel(true);
+        }
 
-        generateStructuredBeatmap(song, currentSongDurationMs);
+        currentState = State.LOADING;
 
-        startTimeMs = System.currentTimeMillis();
-        currentState = State.PLAYING;
-        requestFocusInWindow();
+        activeBeatWorker = controller.detectBeatsAsync(song, beatTimes -> {
+            AudioManager audio = AudioManager.getInstance();
+            try {
+                audio.startSong(song);
+            } catch (AudioLoadException ex) {
+                JOptionPane.showMessageDialog(this, ex.getMessage(), "Info Audio", JOptionPane.WARNING_MESSAGE);
+            }
+
+            currentSongDurationMs = audio.getSongDurationMs(song);
+            buildHitObjects(song, currentSongDurationMs, beatTimes);
+
+            startTimeMs = System.currentTimeMillis();
+            currentState = State.PLAYING;
+            requestFocusInWindow();
+        });
     }
 
-    private void generateStructuredBeatmap(SongInfo song, long durationMs) {
+    private void buildHitObjects(SongInfo song, long durationMs, List<Long> beatTimes) {
         long approachMs = Math.max(600, 1250 - (song.bpm * 3L));
         int[][] wavePattern = { {180, 220}, {360, 170}, {560, 170}, {740, 220}, {740, 440}, {560, 490}, {360, 490}, {180, 440} };
         int[][] diamondPattern = { {460, 150}, {720, 320}, {460, 500}, {200, 320} };
 
-        // 1. Deteksi beat asli langsung dari gelombang suara file .wav
-        List<Long> beatTimes = BeatDetector.detectBeats(song.getWavPath(), song.difficulty);
-
-        // 2. Fallback ke rumus BPM jika file .wav belum ada (mode MIDI bawaan)
         if (beatTimes.isEmpty()) {
             double beatMs = 60000.0 / song.bpm;
             int totalBeats = (int) ((durationMs - 1500) / beatMs);
@@ -128,7 +142,6 @@ public class GamePanel extends JPanel implements ActionListener, MouseListener, 
             }
         }
 
-        // 3. Pasang HitCircle & BonusCircle tepat di waktu beat yang terdeteksi
         int comboNum = 1;
         for (int i = 0; i < beatTimes.size(); i++) {
             long hitTime = beatTimes.get(i);
@@ -142,6 +155,17 @@ public class GamePanel extends JPanel implements ActionListener, MouseListener, 
                 hitObjects.add(new HitCircle(pos[0], pos[1], 36, hitTime, approachMs, comboNum, song.themeColor));
             }
             comboNum = (comboNum % 8) + 1;
+        }
+    }
+
+    private void loadLeaderboardData() {
+        try {
+            leaderboardRaw = controller.loadTopScores(30);
+            leaderboardView = controller.filterAndSortScores(leaderboardRaw, filters[filterIndex]);
+        } catch (DatabaseOperationException ex) {
+            leaderboardRaw = new ArrayList<>();
+            leaderboardView = new ArrayList<>();
+            JOptionPane.showMessageDialog(this, ex.getMessage(), "Database Offline", JOptionPane.WARNING_MESSAGE);
         }
     }
 
@@ -162,9 +186,9 @@ public class GamePanel extends JPanel implements ActionListener, MouseListener, 
             playerName, selectedSong.id, selectedSong.title,
             selectedSong.difficulty, score, maxCombo, getAccuracy(), getGrade()
         );
-        boolean saved = scoreDAO.saveScore(rec);
-        dbStatusMsg = saved ? "Skor tersimpan ke Database MySQL!" : "Mode Offline (Database MySQL belum aktif)";
+        dbStatusMsg = "Menyimpan skor ke database...";
         currentState = State.RESULT;
+        controller.saveScoreAsync(rec, status -> dbStatusMsg = status);
     }
 
     @Override
@@ -172,7 +196,6 @@ public class GamePanel extends JPanel implements ActionListener, MouseListener, 
         menuAnimAngle += 0.015f;
         bgPulse = Math.max(0f, bgPulse - 0.03f);
 
-        // Update jejak kursor (Cursor Trail)
         cursorTrail.addFirst(new Point(mouseX, mouseY));
         if (cursorTrail.size() > 14) cursorTrail.removeLast();
 
@@ -189,7 +212,7 @@ public class GamePanel extends JPanel implements ActionListener, MouseListener, 
             }
 
             for (HitObject obj : hitObjects) {
-                if (!obj.isHit() && !obj.isMissed() && elapsed > obj.getHitTimeMs() + 200) {
+                if (!obj.isHit() && !obj.isMissed() && elapsed > obj.getHitTimeMs() + 260) {
                     obj.setMissed(true);
                     registerMiss(obj.getX(), obj.getY());
                 }
@@ -229,7 +252,7 @@ public class GamePanel extends JPanel implements ActionListener, MouseListener, 
                 obj.setHit(true);
                 AudioManager.getInstance().playHitSound(obj.isBonus());
 
-                if (diff <= 85) {
+                if (diff <= 120) {
                     count300++;
                     combo++;
                     score += (300 * obj.getScoreMultiplier()) + (combo * 10);
@@ -237,14 +260,14 @@ public class GamePanel extends JPanel implements ActionListener, MouseListener, 
                     Color c = obj.isBonus() ? new Color(255, 215, 0) : new Color(0, 255, 255);
                     spawnHitVisuals(obj.getX(), obj.getY(), c);
                     effects.add(new HitEffect(obj.getX(), obj.getY(), "300", c));
-                } else if (diff <= 155) {
+                } else if (diff <= 195) {
                     count100++;
                     combo++;
                     score += (100 * obj.getScoreMultiplier()) + (combo * 5);
                     hp = Math.min(100, hp + 2);
                     spawnHitVisuals(obj.getX(), obj.getY(), new Color(80, 255, 120));
                     effects.add(new HitEffect(obj.getX(), obj.getY(), "100", new Color(80, 255, 120)));
-                } else if (diff <= 220) {
+                } else if (diff <= 260) {
                     count50++;
                     combo++;
                     score += (50 * obj.getScoreMultiplier());
@@ -298,6 +321,7 @@ public class GamePanel extends JPanel implements ActionListener, MouseListener, 
         switch (currentState) {
             case START: drawStartScreen(g2); break;
             case SONG_SELECT: drawSongSelect(g2); break;
+            case LOADING: drawLoadingScreen(g2); break;
             case PLAYING: drawGameplay(g2); break;
             case RESULT: drawResult(g2); break;
             case LEADERBOARD: drawLeaderboard(g2); break;
@@ -309,7 +333,6 @@ public class GamePanel extends JPanel implements ActionListener, MouseListener, 
 
     private void drawNeonBackground(Graphics2D g2) {
         Color theme = (currentState == State.PLAYING && selectedSong != null) ? selectedSong.themeColor : new Color(0, 220, 255);
-
         g2.setStroke(new BasicStroke(1f));
         g2.setColor(new Color(theme.getRed(), theme.getGreen(), theme.getBlue(), 18 + (int) (bgPulse * 22)));
         for (int x = 0; x < getWidth(); x += 50) g2.drawLine(x, 0, x, getHeight());
@@ -322,22 +345,19 @@ public class GamePanel extends JPanel implements ActionListener, MouseListener, 
     }
 
     private void drawNeonButton(Graphics2D g2, int x, int y, int w, int h, String label, Color neonColor) {
-        boolean hover = mouseX >= x && mouseX <= x + w && mouseY >= y && mouseY <= y + h;
-
+        boolean hover = inRect(mouseX, mouseY, x, y, w, h);
         if (hover) {
             g2.setStroke(new BasicStroke(8f));
             g2.setColor(new Color(neonColor.getRed(), neonColor.getGreen(), neonColor.getBlue(), 55));
             g2.drawRoundRect(x, y, w, h, 16, 16);
         }
-
         g2.setColor(hover ? new Color(neonColor.getRed(), neonColor.getGreen(), neonColor.getBlue(), 65) : new Color(20, 22, 38, 220));
         g2.fillRoundRect(x, y, w, h, 16, 16);
-
         g2.setStroke(new BasicStroke(hover ? 3f : 1.8f));
         g2.setColor(neonColor);
         g2.drawRoundRect(x, y, w, h, 16, 16);
 
-        g2.setFont(new Font("SansSerif", Font.BOLD, 18));
+        g2.setFont(new Font("SansSerif", Font.BOLD, 16));
         g2.setColor(Color.WHITE);
         FontMetrics fm = g2.getFontMetrics();
         g2.drawString(label, x + (w - fm.stringWidth(label)) / 2, y + (h + fm.getAscent()) / 2 - 4);
@@ -351,8 +371,8 @@ public class GamePanel extends JPanel implements ActionListener, MouseListener, 
         g2.setColor(new Color(0, 230, 255, 90));
         g2.drawArc(cx - 130, cy - 130, 260, 260, (int) -Math.toDegrees(menuAnimAngle * 1.3), 160);
 
-        g2.setFont(new Font("SansSerif", Font.BOLD, 64));
-        String title = "BEATPULSE";
+        g2.setFont(new Font("SansSerif", Font.BOLD, 62));
+        String title = "BEATNEONTAP";
         FontMetrics fm = g2.getFontMetrics();
         int tx = (getWidth() - fm.stringWidth(title)) / 2;
         g2.setColor(new Color(255, 60, 190, 90));
@@ -369,6 +389,14 @@ public class GamePanel extends JPanel implements ActionListener, MouseListener, 
         drawNeonButton(g2, 310, 355, 300, 50, "LEADERBOARD", new Color(255, 100, 200));
         drawNeonButton(g2, 310, 420, 300, 50, "GANTI NAMA PLAYER", new Color(160, 120, 255));
         drawNeonButton(g2, 310, 485, 300, 50, "EXIT", new Color(255, 80, 90));
+    }
+
+    private void drawLoadingScreen(Graphics2D g2) {
+        g2.setFont(new Font("SansSerif", Font.BOLD, 28));
+        g2.setColor(new Color(0, 230, 255));
+        String msg = "Menganalisis Beat Lagu...";
+        FontMetrics fm = g2.getFontMetrics();
+        g2.drawString(msg, (getWidth() - fm.stringWidth(msg)) / 2, getHeight() / 2);
     }
 
     private void drawSongSelect(Graphics2D g2) {
@@ -395,10 +423,8 @@ public class GamePanel extends JPanel implements ActionListener, MouseListener, 
                 g2.setColor(new Color(s.themeColor.getRed(), s.themeColor.getGreen(), s.themeColor.getBlue(), 50));
                 g2.drawRoundRect(bx, by, 390, 82, 16, 16);
             }
-
             g2.setColor(hover ? new Color(36, 40, 66) : new Color(20, 22, 38, 225));
             g2.fillRoundRect(bx, by, 390, 82, 16, 16);
-
             g2.setColor(s.themeColor);
             g2.fillRoundRect(bx, by, 10, 82, 8, 8);
             g2.setStroke(new BasicStroke(hover ? 2.5f : 1.2f));
@@ -427,16 +453,13 @@ public class GamePanel extends JPanel implements ActionListener, MouseListener, 
             g2.setColor(new Color(p.color.getRed(), p.color.getGreen(), p.color.getBlue(), (int) (p.alpha * 255)));
             g2.fillOval((int) p.x - 3, (int) p.y - 3, 6, 6);
         }
-
         for (int i = hitObjects.size() - 1; i >= 0; i--) {
             HitObject obj = hitObjects.get(i);
             if (obj.isVisible(elapsed)) obj.draw(g2, elapsed);
         }
-
         for (HitEffect ef : effects) {
             g2.setFont(new Font("SansSerif", Font.BOLD, 24));
-            int alpha = Math.min(255, ef.life * 7);
-            g2.setColor(new Color(ef.color.getRed(), ef.color.getGreen(), ef.color.getBlue(), alpha));
+            g2.setColor(new Color(ef.color.getRed(), ef.color.getGreen(), ef.color.getBlue(), Math.min(255, ef.life * 7)));
             g2.drawString(ef.text, ef.x - 22, ef.y - (40 - ef.life));
         }
 
@@ -448,8 +471,7 @@ public class GamePanel extends JPanel implements ActionListener, MouseListener, 
 
         g2.setColor(new Color(25, 25, 45));
         g2.fillRoundRect(20, 20, 240, 18, 10, 10);
-        Color hpCol = hp > 35 ? new Color(0, 240, 170) : new Color(255, 60, 80);
-        g2.setColor(hpCol);
+        g2.setColor(hp > 35 ? new Color(0, 240, 170) : new Color(255, 60, 80));
         g2.fillRoundRect(20, 20, (int) (2.4 * hp), 18, 10, 10);
 
         g2.setFont(new Font("SansSerif", Font.BOLD, 28));
@@ -517,31 +539,37 @@ public class GamePanel extends JPanel implements ActionListener, MouseListener, 
     }
 
     private void drawLeaderboard(Graphics2D g2) {
-        g2.setFont(new Font("SansSerif", Font.BOLD, 34));
+        g2.setFont(new Font("SansSerif", Font.BOLD, 30));
         g2.setColor(new Color(0, 230, 255));
-        g2.drawString("TOP 10 LEADERBOARD (MySQL)", 200, 70);
+        g2.drawString("LEADERBOARD (MySQL)", 55, 55);
 
-        g2.setFont(new Font("Monospaced", Font.BOLD, 15));
+        drawNeonButton(g2, 620, 22, 245, 42, "FILTER: " + filters[filterIndex], new Color(255, 215, 0));
+
+        g2.setFont(new Font("Monospaced", Font.BOLD, 14));
         g2.setColor(Color.YELLOW);
-        g2.drawString(String.format("%-4s %-14s %-28s %-8s %-7s %-6s", "No", "Player", "Lagu", "Skor", "Acc", "Grade"), 65, 125);
+        g2.drawString(String.format("%-4s %-13s %-24s %-8s %-7s %-6s", "ID", "Player", "Lagu", "Skor", "Acc", "Grade"), 55, 105);
 
         g2.setFont(new Font("Monospaced", Font.PLAIN, 14));
         g2.setColor(Color.WHITE);
-        if (leaderboardCache.isEmpty()) {
-            g2.drawString("Belum ada data atau Database MySQL belum aktif.", 230, 260);
+        if (leaderboardView.isEmpty()) {
+            g2.drawString("Belum ada data untuk filter ini atau Database MySQL belum aktif.", 160, 260);
         } else {
-            int y = 160;
-            int rank = 1;
-            for (ScoreRecord r : leaderboardCache) {
-                String shortTitle = r.getSongTitle().length() > 26 ? r.getSongTitle().substring(0, 26) : r.getSongTitle();
-                String line = String.format("%-4d %-14s %-28s %-8d %5.1f%%  %-6s",
-                        rank++, r.getPlayerName(), shortTitle, r.getScore(), r.getAccuracy(), r.getGrade());
-                g2.drawString(line, 65, y);
+            int y = 138;
+            int shown = 0;
+            for (ScoreRecord r : leaderboardView) {
+                if (shown++ >= 10) break;
+                String shortTitle = r.getSongTitle().length() > 22 ? r.getSongTitle().substring(0, 22) : r.getSongTitle();
+                String line = String.format("%-4d %-13s %-24s %-8d %5.1f%%  %-6s",
+                        r.getId(), r.getPlayerName(), shortTitle, r.getScore(), r.getAccuracy(), r.getGrade());
+                g2.drawString(line, 55, y);
                 y += 34;
             }
         }
 
-        drawNeonButton(g2, 330, 530, 260, 50, "KEMBALI KE MENU", new Color(255, 100, 200));
+        drawNeonButton(g2, 55,  540, 185, 46, "EXPORT CSV", new Color(0, 230, 150));
+        drawNeonButton(g2, 260, 540, 185, 46, "EDIT NAMA",  new Color(160, 120, 255));
+        drawNeonButton(g2, 465, 540, 185, 46, "HAPUS SKOR", new Color(255, 80, 90));
+        drawNeonButton(g2, 670, 540, 195, 46, "KEMBALI",    new Color(255, 100, 200));
     }
 
     private boolean inRect(int mx, int my, int x, int y, int w, int h) {
@@ -555,11 +583,17 @@ public class GamePanel extends JPanel implements ActionListener, MouseListener, 
             if (inRect(mx, my, 310, 285, 300, 54)) {
                 currentState = State.SONG_SELECT;
             } else if (inRect(mx, my, 310, 355, 300, 50)) {
-                leaderboardCache = scoreDAO.getTopScores(10);
+                loadLeaderboardData();
                 currentState = State.LEADERBOARD;
             } else if (inRect(mx, my, 310, 420, 300, 50)) {
-                String input = JOptionPane.showInputDialog(this, "Masukkan Nama Player:", playerName);
-                if (input != null && !input.trim().isEmpty()) playerName = input.trim();
+                String input = JOptionPane.showInputDialog(this, "Masukkan Nama Player (2-20 karakter):", playerName);
+                if (input != null) {
+                    try {
+                        playerName = controller.validatePlayerName(input);
+                    } catch (InvalidPlayerNameException ex) {
+                        JOptionPane.showMessageDialog(this, ex.getMessage(), "Validasi Nama", JOptionPane.WARNING_MESSAGE);
+                    }
+                }
             } else if (inRect(mx, my, 310, 485, 300, 50)) {
                 System.exit(0);
             }
@@ -575,7 +609,49 @@ public class GamePanel extends JPanel implements ActionListener, MouseListener, 
             if (inRect(mx, my, 200, 445, 240, 52)) startSong(selectedSong);
             else if (inRect(mx, my, 480, 445, 240, 52)) currentState = State.SONG_SELECT;
         } else if (currentState == State.LEADERBOARD) {
-            if (inRect(mx, my, 330, 530, 260, 50)) currentState = State.START;
+            if (inRect(mx, my, 620, 22, 245, 42)) {
+                filterIndex = (filterIndex + 1) % filters.length;
+                leaderboardView = controller.filterAndSortScores(leaderboardRaw, filters[filterIndex]);
+            } else if (inRect(mx, my, 55, 540, 185, 46)) {
+                try {
+                    controller.exportLeaderboardToCSV(leaderboardView, "leaderboard_export.csv");
+                    JOptionPane.showMessageDialog(this, "Berhasil ekspor ke leaderboard_export.csv!");
+                } catch (IOException ex) {
+                    JOptionPane.showMessageDialog(this, "Gagal ekspor CSV: " + ex.getMessage(), "Error", JOptionPane.ERROR_MESSAGE);
+                }
+            } else if (inRect(mx, my, 260, 540, 185, 46)) {
+                String idStr = JOptionPane.showInputDialog(this, "Masukkan ID skor yang ingin diubah namanya:");
+                if (idStr != null && !idStr.trim().isEmpty()) {
+                    String newName = JOptionPane.showInputDialog(this, "Masukkan nama pemain baru:");
+                    try {
+                        int id = Integer.parseInt(idStr.trim());
+                        String validName = controller.validatePlayerName(newName);
+                        controller.updatePlayerName(id, validName);
+                        loadLeaderboardData();
+                        JOptionPane.showMessageDialog(this, "Nama berhasil diperbarui!");
+                    } catch (NumberFormatException ex) {
+                        JOptionPane.showMessageDialog(this, "ID harus berupa angka!", "Input Salah", JOptionPane.WARNING_MESSAGE);
+                    } catch (InvalidPlayerNameException | DatabaseOperationException ex) {
+                        JOptionPane.showMessageDialog(this, ex.getMessage(), "Error", JOptionPane.WARNING_MESSAGE);
+                    }
+                }
+            } else if (inRect(mx, my, 465, 540, 185, 46)) {
+                String idStr = JOptionPane.showInputDialog(this, "Masukkan ID skor yang ingin dihapus:");
+                if (idStr != null && !idStr.trim().isEmpty()) {
+                    try {
+                        int id = Integer.parseInt(idStr.trim());
+                        controller.deleteScore(id);
+                        loadLeaderboardData();
+                        JOptionPane.showMessageDialog(this, "Data skor berhasil dihapus!");
+                    } catch (NumberFormatException ex) {
+                        JOptionPane.showMessageDialog(this, "ID harus berupa angka!", "Input Salah", JOptionPane.WARNING_MESSAGE);
+                    } catch (DatabaseOperationException ex) {
+                        JOptionPane.showMessageDialog(this, ex.getMessage(), "Error", JOptionPane.WARNING_MESSAGE);
+                    }
+                }
+            } else if (inRect(mx, my, 670, 540, 195, 46)) {
+                currentState = State.START;
+            }
         }
     }
 
