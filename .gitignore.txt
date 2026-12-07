@@ -1,0 +1,6 @@
+build/
+dist/
+nbproject/private/
+*.class
+# Hapus tanda pagar (#) di bawah ini jika ukuran file .wav terlalu besar (>100MB)
+audio/*.wav

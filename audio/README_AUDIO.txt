@@ -1,0 +1,11 @@
+- lagu1.wav  -> Alan Walker - Faded (90 BPM)
+- lagu2.wav  -> Marshmello - Alone (100 BPM)
+- lagu3.wav  -> TheFatRat - Unity (105 BPM)
+- lagu4.wav  -> YOASOBI - Idol (116 BPM)
+- lagu5.wav  -> Tobu - Candyland (128 BPM)
+- lagu6.wav  -> Alan Walker - Spectre (128 BPM)
+- lagu7.wav  -> YOASOBI - Yoru ni Kakeru (130 BPM)
+- lagu8.wav  -> Kenshi Yonezu - Kick Back (162 BPM)
+- lagu9.wav  -> Mrs. GREEN APPLE - Inferno (185 BPM)
+- lagu10.wav -> Vickeblanka - Black Catcher (190 BPM)
+

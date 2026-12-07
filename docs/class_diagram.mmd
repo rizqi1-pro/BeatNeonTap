@@ -1,0 +1,87 @@
+classDiagram
+    class Main {
+        +main(String[] args)$ void
+    }
+    class GamePanel {
+        -State currentState
+        -SongInfo[] songs
+        -List~HitObject~ hitObjects
+        -ScoreDAO scoreDAO
+        -String playerName
+        -int score
+        -int combo
+        -double hp
+        +GamePanel()
+        -startSong(SongInfo song) void
+        -finishSong() void
+        -handleHitAttempt(int x, int y) void
+    }
+    class SongInfo {
+        +int id
+        +String title
+        +String difficulty
+        +int bpm
+        +int durationSec
+        +long offsetMs
+        +getWavPath() String
+        +getSongList()$ SongInfo[]
+    }
+    class AudioManager {
+        <<Singleton>>
+        -AudioManager instance$
+        -Clip bgmClip
+        -Synthesizer synth
+        +getInstance()$ AudioManager
+        +startSong(SongInfo song) boolean
+        +playMidiBeat(SongInfo song, int beatIndex) void
+        +playHitSound(boolean isBonus) void
+        +stopSong() void
+    }
+    class HitObject {
+        <<abstract>>
+        #int x
+        #int y
+        #int radius
+        #long hitTimeMs
+        +contains(int mx, int my) boolean
+        +isVisible(long currentTimeMs) boolean
+        +draw(Graphics2D g2, long currentTimeMs)* void
+        +getScoreMultiplier()* int
+        +isBonus()* boolean
+    }
+    class HitCircle {
+        +draw(Graphics2D g2, long currentTimeMs) void
+        +getScoreMultiplier() int
+        +isBonus() boolean
+    }
+    class BonusCircle {
+        +draw(Graphics2D g2, long currentTimeMs) void
+        +getScoreMultiplier() int
+        +isBonus() boolean
+    }
+    class ScoreRecord {
+        -int id
+        -String playerName
+        -int songId
+        -String songTitle
+        -int score
+        -double accuracy
+        -String grade
+    }
+    class DatabaseConnection {
+        +getConnection()$ Connection
+    }
+    class ScoreDAO {
+        +saveScore(ScoreRecord record) boolean
+        +getTopScores(int limit) List~ScoreRecord~
+    }
+
+    Main --> GamePanel
+    GamePanel --> SongInfo
+    GamePanel --> AudioManager
+    GamePanel o-- HitObject
+    GamePanel --> ScoreDAO
+    HitObject <|-- HitCircle
+    HitObject <|-- BonusCircle
+    ScoreDAO --> DatabaseConnection
+    ScoreDAO --> ScoreRecord

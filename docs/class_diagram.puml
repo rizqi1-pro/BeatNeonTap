@@ -1,0 +1,110 @@
+@startuml
+skinparam classAttributeIconSize 0
+
+class Main {
+    + {static} main(args : String[]) : void
+}
+
+class GamePanel {
+    - currentState : State
+    - songs : SongInfo[]
+    - selectedSong : SongInfo
+    - hitObjects : List<HitObject>
+    - scoreDAO : ScoreDAO
+    - playerName : String
+    - score : int
+    - combo : int
+    - hp : double
+    + GamePanel()
+    - startSong(song : SongInfo) : void
+    - finishSong() : void
+    - handleHitAttempt(x : int, y : int) : void
+    + actionPerformed(e : ActionEvent) : void
+}
+
+class SongInfo {
+    + id : int
+    + title : String
+    + difficulty : String
+    + bpm : int
+    + durationSec : int
+    + offsetMs : long
+    + themeColor : Color
+    + getWavPath() : String
+    + {static} getSongList() : SongInfo[]
+}
+
+class AudioManager <<Singleton>> {
+    - {static} instance : AudioManager
+    - bgmClip : Clip
+    - synth : Synthesizer
+    - usingWav : boolean
+    - AudioManager()
+    + {static} getInstance() : AudioManager
+    + startSong(song : SongInfo) : boolean
+    + playMidiBeat(song : SongInfo, beatIndex : int) : void
+    + playHitSound(isBonus : boolean) : void
+    + stopSong() : void
+}
+
+abstract class HitObject {
+    # x : int
+    # y : int
+    # radius : int
+    # hitTimeMs : long
+    # approachTimeMs : long
+    # hit : boolean
+    # missed : boolean
+    + contains(mx : int, my : int) : boolean
+    + isVisible(currentTimeMs : long) : boolean
+    + {abstract} draw(g2 : Graphics2D, currentTimeMs : long) : void
+    + {abstract} getScoreMultiplier() : int
+    + {abstract} isBonus() : boolean
+}
+
+class HitCircle {
+    + draw(g2 : Graphics2D, currentTimeMs : long) : void
+    + getScoreMultiplier() : int
+    + isBonus() : boolean
+}
+
+class BonusCircle {
+    + draw(g2 : Graphics2D, currentTimeMs : long) : void
+    + getScoreMultiplier() : int
+    + isBonus() : boolean
+}
+
+class ScoreRecord {
+    - id : int
+    - playerName : String
+    - songId : int
+    - songTitle : String
+    - difficulty : String
+    - score : int
+    - maxCombo : int
+    - accuracy : double
+    - grade : String
+}
+
+class DatabaseConnection {
+    - {static} URL : String
+    - {static} USER : String
+    - {static} PASS : String
+    + {static} getConnection() : Connection
+}
+
+class ScoreDAO {
+    + saveScore(record : ScoreRecord) : boolean
+    + getTopScores(limit : int) : List<ScoreRecord>
+}
+
+Main --> GamePanel : creates
+GamePanel --> SongInfo : uses
+GamePanel --> AudioManager : uses
+GamePanel o-- HitObject : manages
+GamePanel --> ScoreDAO : uses
+HitObject <|-- HitCircle
+HitObject <|-- BonusCircle
+ScoreDAO --> DatabaseConnection : uses
+ScoreDAO --> ScoreRecord : persists
+@enduml
